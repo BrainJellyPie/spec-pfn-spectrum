@@ -1,44 +1,71 @@
-"""Spec-PFN: all experiments, in order. CPU only; BLAS threads pinned to 1 per process.
-Stages write to $SPEC_WORKDIR (intermediate) and results/ (results the figures are drawn from).
-  s1  synthetic prior tasks              python s1_generate_prior.py main 0 30 ; python s1_generate_prior.py vendi 0 8
-  s2  real populations (dev + new)       python s2_build_real_populations.py ; python s2b_deep_features.py resnet ;
-                                         python s2b_deep_features.py resnet_train ; python s2b_deep_features.py minilm ;
-                                         python s2b_deep_features.py dynamics
-  s4  real-sample features + baselines   python s4_real_features.py
-  s3c prior mixture, chosen on DEV       python s3c_prior_mixture.py   -> per-functional share of finite-population tasks
-                                         (chosen: 0.2 for log effective rank, 0.46 for log d90; passed as SPEC_FP_SHARE)
-  s3  training                           SPEC_FP_SHARE=0.2,0.46 python s3_train.py main main ; ... main ablate ;
-                                         SPEC_FP_SHARE=0.2,0.46 python s3b_scaling.py ; python s3_train.py vendi main
-  s3f closed-form correction model      python s3f_train_closedform.py
-  s5  evaluation                         python s5b_closedform_real.py ; python s5_evaluate_real.py
-                                         (Spec-PFN = mean of the mixed-prior and the closed-form correction models)
-  s3d/s3e variants, chosen on DEV        python s3d_variants.py ; python s3e_prior_ensemble.py  (comparison of model variants)
-  s6  phase diagram and applications     python s6_synthetic_and_apps.py phase|depth|dynamics|vendi
-  s8  DINOv2 populations, n = 1,600     python s8_transfer_populations.py dino|feat|large; python s8b_transfer_eval.py feat|large
-  s10 nonlinear shrinkage comparison     python s10_nonlinear_shrinkage.py real|dinov2|apps|synthetic|merge
-                                         (nonlinear shrinkage and simulation-based inversion as comparison methods)
-  s7  metrics -> figure_data.json        python s7_metrics.py
-  s8c run time of one estimate          python s8c_timing.py
-  s9  further analyses                  python s9_analyses.py -> results/analyses.json
-  figures                                plot_from_json.py (Fig. 2-5), plot_method_figure.py (Fig. 1)
-Several stages can run in two parallel processes (lock files coordinate s1 and s4)."""
-import os, subprocess, sys
+"""All experiments of the paper in their order; each entry of STEPS is one command. Intermediate files are written to the
+working directory (environment variable SPEC_WORKDIR, default work/) and results to results/ (SPEC_OUT). The
+comparison with the QuEST function also needs Rscript quest_inversion.R work/quest NLSHRINK_R between
+write_quest_samples.py and figure_data.py.
+"""
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-STEPS = [["s1_generate_prior.py", "main", "0", "30"], ["s1_generate_prior.py", "vendi", "0", "8"],
-         ["s2_build_real_populations.py"], ["s2b_deep_features.py", "resnet"], ["s2b_deep_features.py", "resnet_train"],
-         ["s2b_deep_features.py", "minilm"], ["s2b_deep_features.py", "dynamics"],
-         ["s4_real_features.py"], ["s3c_prior_mixture.py"],
-         ["s3_train.py", "main", "main"], ["s3_train.py", "main", "ablate"], ["s3b_scaling.py"], ["s3_train.py", "vendi", "main"],
-         ["s3f_train_closedform.py"], ["s5b_closedform_real.py"], ["s5_evaluate_real.py"], ["s3d_variants.py"], ["s3e_prior_ensemble.py"],
-         ["s6_synthetic_and_apps.py", "phase"], ["s6_synthetic_and_apps.py", "depth"], ["s6_synthetic_and_apps.py", "dynamics"],
-         ["s6_synthetic_and_apps.py", "vendi"],
-         ["s8_transfer_populations.py", "dino"], ["s8_transfer_populations.py", "feat"], ["s8_transfer_populations.py", "large"],
-         ["s8b_transfer_eval.py", "feat"], ["s8b_transfer_eval.py", "large"],
-         ["s10_nonlinear_shrinkage.py", "real"], ["s10_nonlinear_shrinkage.py", "dinov2"], ["s10_nonlinear_shrinkage.py", "apps"], ["s10_nonlinear_shrinkage.py", "synthetic"],
-         ["s10_nonlinear_shrinkage.py", "merge"], ["s7_metrics.py"], ["s8c_timing.py"], ["s9_analyses.py"]]
+import os
+import subprocess
+import sys
+
+NETWORKS = ("resnet18", "resnet50", "dinov2", "convnext", "efficientnet", "mobilenet", "mixer")
+GROUPS = ("real", "large", "wide", "neural", "layers", "classes")
+STEPS = [
+    # populations
+    "build_populations.py",
+    "network_representations.py resnet18",
+    "network_representations.py minilm",
+    "network_representations.py dynamics",
+    "class_populations.py",
+    *(f"layer_populations.py {n}" for n in NETWORKS),
+    "neural_populations.py",
+    "generated_images.py",
+    # simulated examples
+    "generate_prior.py mixed 0 30",
+    "generate_prior.py vendi 0 20",
+    "train_closed_form.py examples",
+    "extended_prior.py mixed 0 10 240",
+    "extended_prior.py closed_form 0 19 200",
+    # samples of the populations and their classical estimates
+    *(f"sample_features.py {g}" for g in GROUPS),
+    # models
+    "select_generator_share.py",
+    "train_models.py mixed",
+    "train_models.py vendi",
+    "train_models.py components 0",
+    "train_models.py components 1",
+    "training_size.py",
+    "train_closed_form.py train",
+    "extended_models.py train",
+    "extended_models.py train eight",
+    # estimates
+    *(f"estimates.py {g}" for g in GROUPS),
+    "extended_models.py evaluate",
+    "extended_models.py evaluate eight",
+    "bias_maps.py",
+    "applications.py features",
+    "applications.py estimates",
+    "write_quest_samples.py",
+    # analyses
+    "comparisons.py",
+    "layer_metrics.py",
+    "class_metrics.py",
+    "combinations.py",
+    "real_training.py",
+    "population_values.py",
+    "ideal_shrinkage.py",
+    "moment_contrasts.py",
+    "model_variants.py",
+    "run_time.py",
+    # figures and tables
+    "figure_data.py",
+    "supplementary_tables.py",
+    "plot_method_figure.py",
+    "plot_from_json.py",
+]
+
 if __name__ == "__main__":
-    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", SPEC_FP_SHARE="0.2,0.46")
-    for st in STEPS:
-        print(">>", " ".join(st), flush=True)
-        subprocess.run([sys.executable, os.path.join(HERE, st[0])] + st[1:], check=True, env=env, cwd=HERE)
+    folder = os.path.dirname(os.path.abspath(__file__))
+    for step in STEPS:
+        script, *arguments = step.split()
+        subprocess.run([sys.executable, os.path.join(folder, script), *arguments], check=True)
